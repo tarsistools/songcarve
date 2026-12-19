@@ -1,0 +1,15 @@
+# macOS
+.DS_Store
+._*
+# Artefactos de compilación y distribución
+Songcarve.app/
+Songcarve.app alias
+*.dmg
+*.dmg.sha256
+*.zip
+*.zip.sha256
+build/
+.build/
+# Material interno de publicación
+Songcarve/Vendor/README.md
+Songcarve/Vendor/PUBLISHING_CHECKLIST.md
