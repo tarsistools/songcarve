@@ -6,7 +6,7 @@ import Security
 public enum AppConfig {
     public static let brand = "Songcarve"
     public static let company = "Tarsis Tools"
-    public static let version = "2.2.0"
+    public static let version = "2.3.0"
     /// Public Tarsis Tools website in Spanish (shown and linked from About).
     public static let companyWebsite = "https://tarsis-tools-web.tarsistools.workers.dev/es"
     /// Public product page.

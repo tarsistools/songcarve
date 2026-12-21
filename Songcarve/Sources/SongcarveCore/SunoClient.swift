@@ -38,10 +38,12 @@ public struct SunoSong: Identifiable, Hashable, Sendable {
     public var tags: String?
     public var modelName: String?
     public var isPublic: Bool
+    /// Lyrics returned by Suno's metadata (plain text, usually without timestamps).
+    public var lyricsText: String?
 
     public init(id: String, title: String, artist: String, handle: String? = nil, duration: Double,
                 imageURL: URL? = nil, audioURL: URL? = nil, createdAt: Date? = nil, tags: String? = nil,
-                modelName: String? = nil, isPublic: Bool = false) {
+                modelName: String? = nil, isPublic: Bool = false, lyricsText: String? = nil) {
         self.id = id
         self.title = title
         self.artist = artist
@@ -53,6 +55,7 @@ public struct SunoSong: Identifiable, Hashable, Sendable {
         self.tags = tags
         self.modelName = modelName
         self.isPublic = isPublic
+        self.lyricsText = lyricsText
     }
 }
 
@@ -377,9 +380,16 @@ public enum SunoClient {
         let tags = nonEmpty(meta["tags"] as? String)
         let model = nonEmpty(c["model_name"] as? String) ?? nonEmpty(c["major_model_version"] as? String)
         let isPublic = (c["is_public"] as? Bool) ?? false
+        let rawLyrics = nonEmpty(meta["lyrics"] as? String) ?? nonEmpty(meta["prompt"] as? String)
+        // `prompt` is sometimes just a short style description; only keep it when it looks like actual lyrics.
+        let lyricsText: String? = rawLyrics.flatMap { text in
+            let hasLineBreak = text.contains("\n")
+            let hasSectionTag = text.contains("[") && text.contains("]") && text.count > 30
+            return (hasLineBreak || hasSectionTag) ? text : nil
+        }
         return SunoSong(id: id, title: title, artist: artist, handle: handle, duration: duration,
                         imageURL: imageStr.flatMap { URL(string: $0) }, audioURL: audioStr.flatMap { URL(string: $0) },
-                        createdAt: created, tags: tags, modelName: model, isPublic: isPublic)
+                        createdAt: created, tags: tags, modelName: model, isPublic: isPublic, lyricsText: lyricsText)
     }
 
     /// Downloads a song's audio URL using a fresh session JWT. Returns the downloaded temp file URL.

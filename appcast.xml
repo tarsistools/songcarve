@@ -5,14 +5,14 @@
     <description>Actualizaciones de Songcarve · Tarsis Tools</description>
     <language>es</language>
     <item>
-      <title>Songcarve 2.2.0</title>
-      <link>https://github.com/tarsistools/songcarve/releases/tag/v2.2.0</link>
-      <sparkle:version>4</sparkle:version>
-      <sparkle:shortVersionString>2.2.0</sparkle:shortVersionString>
+      <title>Songcarve 2.3.0</title>
+      <link>https://github.com/tarsistools/songcarve/releases/tag/v2.3.0</link>
+      <sparkle:version>5</sparkle:version>
+      <sparkle:shortVersionString>2.3.0</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
-      <pubDate>Sat, 19 Dec 2026 18:50:14 +0000</pubDate>
-      <description><![CDATA[<h2>Songcarve 2.2.0</h2><ul><li>Actualizaciones automáticas firmadas con Sparkle.</li><li>Enlace a la web de Tarsis Tools en Acerca de.</li><li>«Buscar actualizaciones…» en el menú de la app y en Ajustes → Acerca de.</li></ul>]]></description>
-      <enclosure url="https://github.com/tarsistools/songcarve/releases/download/v2.2.0/Songcarve-2.2.0.dmg" length="81124710" type="application/octet-stream" sparkle:edSignature="ePbQcdDJ11AyYdlJqAC0ndzdQxbmoaQDIusKYUG7GLkpQYEQnEuwqOzeXGnt+QSCTNQuiCyf3SVSOIU0WHqZCQ==" />
+      <pubDate>Mon, 21 Dec 2026 02:55:02 +0000</pubDate>
+      <description><![CDATA[<h2>Songcarve 2.3.0</h2><ul><li>Cursor musical continuo en la rejilla a ~60 fps con scroll progresivo sincronizado con el audio.</li><li>Compensación manual de latencia («Sincronía») por canción y global, con latencias de CoreAudio.</li><li>Selector de dispositivo de salida de audio con cambio en caliente y recuperación automática.</li><li>Carpetas y listas de reproducción locales para organizar tu biblioteca.</li><li>Letras sincronizadas desde LRCLIB con panel, edición manual y ajuste de desfase.</li><li>Importación experimental desde Chordify con aviso de términos y alternativa manual.</li></ul>]]></description>
+      <enclosure url="https://github.com/tarsistools/songcarve/releases/download/v2.3.0/Songcarve-2.3.0.dmg" length="82086459" type="application/octet-stream" sparkle:edSignature="Bbd5/bsAQx+xlrPLJg5nGspUlaOtRZ8OA5wUceLUkGOMhNnOFw9x/dArnzOtBb5kBZDSmp/auY1TNpJR8zVCDA==" />
     </item>
   </channel>
 </rss>

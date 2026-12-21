@@ -31,6 +31,13 @@ struct StemJob: Equatable {
     var queued: Bool = false
 }
 
+/// Load state of the remote lyrics lookup for a song (nil means idle or already loaded).
+enum LyricsLoadStatus: Equatable {
+    case loading
+    case notFound
+    case failed(String)
+}
+
 /// Import progress for a row in the online search results or the Suno song list.
 struct ImportState: Equatable {
     enum Phase: Equatable { case working, failed(String), added }
@@ -56,8 +63,12 @@ final class AppModel: ObservableObject {
     @Published var selectedSongID: UUID?
     @Published var filter: LibraryFilter = .all
     @Published var searchText: String = ""
+    @Published var collections: [SongCollection] = []
+    @Published var selectedCollectionID: UUID?
+    @Published var globalSyncOffsetMs: Double = 0
     @Published var jobs: [UUID: AnalysisJob] = [:]
     @Published var stemJobs: [UUID: StemJob] = [:]
+    @Published var lyricsStatus: [UUID: LyricsLoadStatus] = [:]
     @Published var licenseStatus: LicenseStatus = LicenseManager.initialStatus()
     @Published var previewSecondsUsed: Double = 0
     @Published var showPaywall = false
@@ -88,6 +99,7 @@ final class AppModel: ObservableObject {
     let store: LibraryStore
     let search = SongSearchModel()
     let suno = SunoAccountModel()
+    let chordify = ChordifyImportModel()
     private(set) var ytDlpAvailable: Bool
 
     private var queue: [UUID] = []
@@ -117,11 +129,22 @@ final class AppModel: ObservableObject {
         let loaded = resolvedStore.loadSongs()
         self.songs = loaded
         _ = resolvedStore.cleanupOrphans(referencedSongs: loaded)
+        let storedCollections = resolvedStore.loadCollections()
+        let validSongIDs = Set(loaded.map { $0.id })
+        self.collections = storedCollections.map { collection in
+            var copy = collection
+            copy.songIDs = copy.songIDs.filter { validSongIDs.contains($0) }
+            return copy
+        }
+        if self.collections != storedCollections {
+            try? resolvedStore.saveCollections(self.collections)
+        }
 
         let defaults = UserDefaults.standard
         if let raw = defaults.string(forKey: "songcarve.viewMode"), let mode = ViewMode(rawValue: raw) { self.viewMode = mode }
         if let raw = defaults.string(forKey: "songcarve.instrument"), let inst = Instrument(rawValue: raw) { self.instrument = inst }
         self.countInEnabled = defaults.bool(forKey: "songcarve.countIn")
+        self.globalSyncOffsetMs = defaults.double(forKey: "songcarve.syncOffsetMs")
         self.previewSecondsUsed = min(Double(AppConfig.previewSeconds), max(0, defaults.double(forKey: AppConfig.previewSecondsUsedKey)))
 
         player.onError = { [weak self] message in
@@ -133,6 +156,9 @@ final class AppModel: ObservableObject {
         }
         player.onPlaybackBlocked = { [weak self] in
             self?.showPaywall = true
+        }
+        player.onOutputDeviceChanged = { [weak self] message in
+            self?.showToast(message)
         }
 
         if let first = songs.sorted(by: { $0.dateAdded > $1.dateAdded }).first {
@@ -154,11 +180,24 @@ final class AppModel: ObservableObject {
         return songs.first { $0.id == id }
     }
 
+    var selectedCollection: SongCollection? {
+        guard let id = selectedCollectionID else { return nil }
+        return collections.first { $0.id == id }
+    }
+
     var filteredSongs: [Song] {
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
             .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
-        return songs.filter { song in
-            if filter == .favorites && !song.isFavorite { return false }
+        let base: [Song]
+        if let collection = selectedCollection {
+            let ids = Set(collection.songIDs)
+            base = songs.filter { ids.contains($0.id) }
+        } else if filter == .favorites {
+            base = songs.filter { $0.isFavorite }
+        } else {
+            base = songs
+        }
+        return base.filter { song in
             if q.isEmpty { return true }
             let hay = (song.title + " " + song.artist)
                 .folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
@@ -199,6 +238,10 @@ final class AppModel: ObservableObject {
         if song.analysis == nil && jobs[id] == nil {
             enqueueAnalysis(id)
         }
+        if song.lyrics == nil && lyricsStatus[id] == nil {
+            fetchLyrics(for: id)
+        }
+        applySyncOffset(for: song)
     }
 
     func toggleFavorite(_ id: UUID) {
@@ -212,10 +255,13 @@ final class AppModel: ObservableObject {
         let song = songs[idx]
         queue.removeAll { $0 == id }
         jobs[id] = nil
+        lyricsStatus[id] = nil
         songs.remove(at: idx)
+        removeSongFromAllCollections(id)
         store.deleteFiles(for: song)
         if selectedSongID == id {
             jobs[id] = nil
+            lyricsStatus[id] = nil
             loopRange = nil
             selectedSongID = nil
             player.unload()
@@ -231,6 +277,163 @@ final class AppModel: ObservableObject {
     func revealInFinder(_ song: Song) {
         let url = store.audioURL(for: song)
         NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    // MARK: Collections (folders & playlists)
+
+    private func saveCollections() {
+        do {
+            try store.saveCollections(collections)
+        } catch {
+            errorMessage = TF("No se pudieron guardar las carpetas y listas: %@", error.localizedDescription)
+        }
+    }
+
+    func selectCollection(_ id: UUID?) {
+        selectedCollectionID = id
+        if id != nil { filter = .all }
+    }
+
+    @discardableResult
+    func createCollection(name: String, kind: CollectionKind) -> UUID? {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let collection = SongCollection(name: trimmed, kind: kind)
+        collections.append(collection)
+        saveCollections()
+        return collection.id
+    }
+
+    func renameCollection(_ id: UUID, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = collections.firstIndex(where: { $0.id == id }) else { return }
+        collections[idx].name = trimmed
+        saveCollections()
+    }
+
+    func deleteCollection(_ id: UUID) {
+        collections.removeAll { $0.id == id }
+        if selectedCollectionID == id { selectedCollectionID = nil }
+        saveCollections()
+    }
+
+    func toggleSong(_ songID: UUID, in collectionID: UUID) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
+        if let songIdx = collections[idx].songIDs.firstIndex(of: songID) {
+            collections[idx].songIDs.remove(at: songIdx)
+        } else {
+            collections[idx].songIDs.append(songID)
+        }
+        saveCollections()
+    }
+
+    func addSong(_ songID: UUID, to collectionID: UUID) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionID }),
+              !collections[idx].songIDs.contains(songID) else { return }
+        collections[idx].songIDs.append(songID)
+        saveCollections()
+    }
+
+    func removeSong(_ songID: UUID, from collectionID: UUID) {
+        guard let idx = collections.firstIndex(where: { $0.id == collectionID }) else { return }
+        collections[idx].songIDs.removeAll { $0 == songID }
+        saveCollections()
+    }
+
+    private func removeSongFromAllCollections(_ songID: UUID) {
+        var changed = false
+        for idx in collections.indices where collections[idx].songIDs.contains(songID) {
+            collections[idx].songIDs.removeAll { $0 == songID }
+            changed = true
+        }
+        if changed { saveCollections() }
+    }
+
+    // MARK: Visual sync compensation
+
+    func effectiveSyncOffsetMs(for song: Song) -> Double {
+        song.syncOffsetMs ?? globalSyncOffsetMs
+    }
+
+    private func applySyncOffset(for song: Song?) {
+        guard let song else {
+            player.manualOffsetSeconds = 0
+            return
+        }
+        player.manualOffsetSeconds = effectiveSyncOffsetMs(for: song) / 1000.0
+    }
+
+    /// Sets the per-song visual offset in milliseconds (positive = cursor ahead of audio).
+    func setSyncOffsetMs(_ ms: Double) {
+        guard let id = selectedSongID, let idx = songs.firstIndex(where: { $0.id == id }) else { return }
+        let clamped = max(-500, min(500, ms.rounded()))
+        songs[idx].syncOffsetMs = clamped
+        save()
+        applySyncOffset(for: songs[idx])
+    }
+
+    /// Resets this song's offset to 0 ms (overrides the global default for this song).
+    func resetSyncOffsetMs() {
+        guard let id = selectedSongID, let idx = songs.firstIndex(where: { $0.id == id }) else { return }
+        songs[idx].syncOffsetMs = 0
+        save()
+        applySyncOffset(for: songs[idx])
+    }
+
+    /// Global default offset for songs without a per-song override.
+    func setGlobalSyncOffsetMs(_ ms: Double) {
+        let clamped = max(-500, min(500, ms.rounded()))
+        globalSyncOffsetMs = clamped
+        UserDefaults.standard.set(clamped, forKey: "songcarve.syncOffsetMs")
+        if let song = selectedSong, song.syncOffsetMs == nil {
+            applySyncOffset(for: song)
+        }
+    }
+
+    // MARK: Audio output selection
+
+    func selectOutputDevice(_ device: AudioOutputDevice) {
+        if player.selectOutputDevice(device) {
+            showToast(TF("Salida de audio: %@", device.name))
+        } else {
+            errorMessage = T("No se pudo cambiar el dispositivo de salida de audio.")
+        }
+    }
+
+    func useSystemDefaultOutputDevice() {
+        if player.useSystemDefaultOutputDevice() {
+            showToast(T("Salida de audio predeterminada del sistema"))
+        } else {
+            errorMessage = T("No se pudo usar la salida de audio predeterminada del sistema.")
+        }
+    }
+
+    // MARK: Chordify / manual link fallback
+
+    func openLinkSheetFromSearch(prefill: String = "") {
+        showLinkSheet = false
+        showSearchSheet = false
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
+            self?.openLinkSheet(prefill: prefill)
+        }
+    }
+
+    /// Imports one Chordify profile entry through the existing link pipeline, preserving Chordify metadata.
+    func importChordifySong(_ entry: ChordifyProfileSong, session: ChordifySession, client: any ChordifyImporting,
+                            onProgress: @escaping @MainActor (String, Double) -> Void) async throws -> Song {
+        onProgress(T("Resolviendo enlace de Chordify…"), 0.02)
+        let target = try await client.importTarget(for: entry, session: session)
+        let imported = try await prepareLinkSong(url: target) { stage, progress in
+            onProgress(stage ?? T("Importando canción…"), 0.05 + 0.78 * (progress ?? 0))
+        }
+        var finalSong = imported
+        let cleanTitle = entry.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanArtist = entry.artist.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanTitle.isEmpty { finalSong.title = cleanTitle }
+        if !cleanArtist.isEmpty { finalSong.artist = cleanArtist }
+        onProgress(T("Añadiendo a la biblioteca…"), 0.94)
+        insertPreparedSong(finalSong)
+        return finalSong
     }
 
     private func save() {
@@ -621,10 +824,15 @@ final class AppModel: ObservableObject {
                     let s = CMTimeGetSeconds(AVURLAsset(url: localURL).duration)
                     if s.isFinite && s > 0 { duration = s }
                 }
+                let sunoLyrics = sunoSong.lyricsText.flatMap { text -> Lyrics? in
+                    let parsed = Lyrics.plain(text, source: "Suno")
+                    return parsed.hasText ? parsed : nil
+                }
                 let newSong = Song(id: id, title: sunoSong.title, artist: sunoSong.artist, duration: duration, fileName: fileName,
                                    artworkFileName: artworkName, sourceURL: "https://suno.com/song/\(sunoSong.id)",
                                    originalFilename: "Suno · \(sunoSong.title)", dateAdded: Date(), isFavorite: false,
-                                   transpose: 0, capo: 0, simplify: false, overrides: [:], analysis: nil)
+                                   transpose: 0, capo: 0, simplify: false, overrides: [:], analysis: nil,
+                                   lyrics: sunoLyrics)
                 self.insertPreparedSong(newSong)
                 self.suno.imports[key] = ImportState(stage: T("Añadida · analizando…"), progress: 1.0, phase: .added, songID: id)
                 self.showToast(TF("«%@» añadida desde Suno · analizando…", sunoSong.title))
@@ -703,6 +911,65 @@ final class AppModel: ObservableObject {
     fileprivate func updateJob(_ id: UUID, fraction: Double, stage: String) {
         guard jobs[id] != nil else { return }
         jobs[id] = AnalysisJob(fraction: max(0, min(1, fraction)), stage: stage)
+    }
+
+    // MARK: Lyrics
+
+    func lyricsLoadStatus(for id: UUID) -> LyricsLoadStatus? {
+        lyricsStatus[id]
+    }
+
+    /// Looks up synchronized lyrics (LRCLIB) for a song. Called automatically the first time a song without lyrics is opened.
+    private func fetchLyrics(for id: UUID, force: Bool = false) {
+        guard let song = songs.first(where: { $0.id == id }) else { return }
+        if !force, song.lyrics != nil { return }
+        if lyricsStatus[id] == .loading { return }
+        lyricsStatus[id] = .loading
+        let title = song.title
+        let artist = song.artist
+        let duration = song.duration
+        Task { [weak self] in
+            do {
+                let result = try await LyricsClient.fetch(title: title, artist: artist, duration: duration)
+                guard let self else { return }
+                // Ignore a late response if the user already edited/removed the lyrics or refreshed again.
+                guard self.lyricsStatus[id] == .loading,
+                      let idx = self.songs.firstIndex(where: { $0.id == id }) else { return }
+                if let result {
+                    self.songs[idx].lyrics = result
+                    self.save()
+                    self.lyricsStatus[id] = nil
+                } else {
+                    self.lyricsStatus[id] = .notFound
+                }
+            } catch {
+                guard let self, self.lyricsStatus[id] == .loading else { return }
+                self.lyricsStatus[id] = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            }
+        }
+    }
+
+    /// Re-runs the online lyrics lookup for the selected song (or a specific one).
+    func refreshLyrics(for songID: UUID? = nil) {
+        guard let id = songID ?? selectedSongID else { return }
+        lyricsStatus[id] = nil
+        fetchLyrics(for: id, force: true)
+    }
+
+    /// Saves manually edited (or fetched) lyrics for the selected song.
+    func setLyrics(_ lyrics: Lyrics?) {
+        guard let id = selectedSongID else { return }
+        updateSelectedSong { $0.lyrics = lyrics }
+        lyricsStatus[id] = nil
+    }
+
+    /// Shifts the synced lyrics timing by `delta` seconds (positive = lyrics appear later).
+    func adjustLyricsOffset(by delta: Double) {
+        updateSelectedSong { song in
+            guard var lyrics = song.lyrics, lyrics.isSynced else { return }
+            lyrics.offset = max(-30, min(30, lyrics.offset + delta))
+            song.lyrics = lyrics
+        }
     }
 
     // MARK: Practice settings

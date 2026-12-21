@@ -4,62 +4,83 @@ import SongcarveCore
 /// Beat-synced chord grid: rows of bars, one cell per beat. Click a cell to seek, click the pencil/“Editar acordes” to change a chord.
 struct ChordGridView: View {
     @EnvironmentObject var model: AppModel
-    @EnvironmentObject var player: PlayerEngine
     let song: Song
 
     @State private var activeBeat: Int = 0
     @State private var editorBeat: Int? = nil
     @State private var lastAutoRow: Int = -1
     @State private var didInitialScroll = false
+    @State private var scrollRequest = GridScrollRequest()
 
     private var beatsPerBar: Int { max(1, song.beatsPerBar) }
-    private let barsPerRow = 4
+    private let barsPerRow = GridLayout.barsPerRow
     private var barCount: Int { max(1, song.barCount) }
     private var rowCount: Int { max(1, Int(ceil(Double(barCount) / Double(barsPerRow)))) }
     private var rowSpan: Int { barsPerRow * beatsPerBar }
     private var flats: Bool { song.preferFlatsDisplay }
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(spacing: 12) {
-                    ForEach(0..<rowCount, id: \.self) { row in
-                        rowView(row: row, proxy: proxy)
-                            .id(row)
-                    }
-                    Color.clear.frame(height: 60)
+        let playerRef = model.player
+        let currentSong = song
+        let span = rowSpan
+        let rows = rowCount
+        let autoOffset: GridScrollDriver.OffsetProvider = { hostTime, viewportHeight in
+            let time = playerRef.playheadTime(at: hostTime)
+            return GridLayout.targetScrollOffset(song: currentSong, rowSpan: span, rowCount: rows,
+                                                 time: time, viewportHeight: viewportHeight)
+        }
+        let playingProvider: GridScrollDriver.PlayingProvider = { playerRef.isPlaying }
+        ScrollView {
+            LazyVStack(spacing: GridLayout.rowSpacing) {
+                ForEach(0..<rowCount, id: \.self) { row in
+                    rowView(row: row)
+                        .frame(height: GridLayout.rowHeight, alignment: .top)
+                        .id(row)
                 }
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
+                Color.clear.frame(height: GridLayout.bottomPadding)
             }
-            .onAppear {
-                syncActive(time: player.currentTime, proxy: proxy, animated: false, forceScroll: true)
+            .frame(maxWidth: .infinity)
+            .overlay(alignment: .topLeading) {
+                GridPlayheadOverlay(player: playerRef, song: song, rowSpan: rowSpan, rowCount: rowCount)
             }
-            .onReceive(player.$currentTime) { time in
-                syncActive(time: time, proxy: proxy, animated: true, forceScroll: false)
-            }
-            .onChange(of: song.id) { _, _ in
-                editorBeat = nil
-                activeBeat = 0
-                lastAutoRow = -1
-                didInitialScroll = false
-                syncActive(time: player.currentTime, proxy: proxy, animated: false, forceScroll: true)
-            }
+            .background(
+                GridScrollDriver(request: scrollRequest, autoOffset: autoOffset, isPlayingProvider: playingProvider)
+                    .frame(width: 1, height: 1)
+                    .allowsHitTesting(false)
+            )
+            .background(
+                GridBeatTracker(player: playerRef, song: song) { idx in
+                    beatDidChange(idx)
+                }
+            )
+            .padding(.horizontal, GridLayout.horizontalPadding)
+            .padding(.top, GridLayout.topPadding)
+        }
+        .onAppear {
+            syncInitial()
+        }
+        .onChange(of: song.id) { _, _ in
+            editorBeat = nil
+            activeBeat = 0
+            lastAutoRow = -1
+            didInitialScroll = false
+            syncInitial()
         }
     }
 
     // MARK: Rows
 
-    private func rowView(row: Int, proxy: ScrollViewProxy) -> some View {
-        HStack(alignment: .top, spacing: 11) {
+    private func rowView(row: Int) -> some View {
+        HStack(alignment: .top, spacing: GridLayout.cardGap) {
             ForEach(0..<barsPerRow, id: \.self) { col in
                 let bar = row * barsPerRow + col
                 if bar < barCount {
                     BarCard(song: song, bar: bar, activeBeat: activeBeat, looped: model.loopedBar == bar,
                             editMode: model.editMode, flats: flats,
-                            onSeek: { beat in seek(to: beat, proxy: proxy) },
+                            onSeek: { beat in seek(to: beat) },
                             onEdit: { beat in editorBeat = beat },
                             editorBeat: $editorBeat)
+                        .frame(maxWidth: .infinity)
                 } else {
                     Color.clear
                         .frame(maxWidth: .infinity, minHeight: 84)
@@ -70,47 +91,43 @@ struct ChordGridView: View {
 
     // MARK: Synchronisation
 
-    private func syncActive(time: Double, proxy: ScrollViewProxy, animated: Bool, forceScroll: Bool) {
+    private func syncInitial() {
         guard song.beatCount > 0 else { return }
-        var idx = song.beatIndex(at: time)
-        // For times before the first grid beat, highlight the first beat.
-        if time < 0 { idx = 0 }
-        idx = max(0, min(song.beatCount - 1, idx))
-        if idx != activeBeat {
-            if animated {
-                withAnimation(.easeOut(duration: 0.14)) { activeBeat = idx }
-            } else {
-                activeBeat = idx
-            }
-        }
+        let idx = GridLayout.beatIndex(song: song, time: model.player.currentTime)
+        activeBeat = idx
+        lastAutoRow = idx / rowSpan
+        didInitialScroll = true
+        requestScroll(animated: false)
+    }
+
+    private func beatDidChange(_ idx: Int) {
+        if idx != activeBeat { activeBeat = idx }
         let row = idx / rowSpan
-        if forceScroll || (player.isPlaying && row != lastAutoRow) || (!didInitialScroll && row != lastAutoRow) {
-            lastAutoRow = row
-            didInitialScroll = true
-            // Row 0 is already at the top: scrolling it to the centre causes an odd clipped offset.
-            guard row > 0 else { return }
-            DispatchQueue.main.async {
-                if animated && player.isPlaying {
-                    withAnimation(.easeInOut(duration: 0.4)) { proxy.scrollTo(row, anchor: .center) }
-                } else if forceScroll {
-                    proxy.scrollTo(row, anchor: .center)
-                }
-            }
+        let rowChanged = row != lastAutoRow
+        guard rowChanged || !didInitialScroll else { return }
+        lastAutoRow = row
+        didInitialScroll = true
+        if rowChanged && !model.player.isPlaying {
+            // Paused seek / bar step: glide to the new row. While playing, the driver follows continuously.
+            requestScroll(animated: true)
         }
     }
 
-    private func seek(to beat: Int, proxy: ScrollViewProxy) {
+    private func requestScroll(animated: Bool) {
+        scrollRequest.id += 1
+        scrollRequest.animated = animated
+    }
+
+    private func seek(to beat: Int) {
         editorBeat = nil
         let target = max(0, min(song.beatCount - 1, beat))
         model.seekToBeat(target)
         if activeBeat != target {
-            withAnimation(.easeOut(duration: 0.14)) { activeBeat = target }
+            activeBeat = target
         }
-        let row = target / rowSpan
-        lastAutoRow = row
-        withAnimation(.easeInOut(duration: 0.3)) {
-            proxy.scrollTo(row, anchor: row == 0 ? .top : .center)
-        }
+        lastAutoRow = target / rowSpan
+        didInitialScroll = true
+        requestScroll(animated: true)
     }
 }
 

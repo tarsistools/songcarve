@@ -3,6 +3,8 @@ import SongcarveCore
 
 struct SidebarView: View {
     @EnvironmentObject var model: AppModel
+    @State private var collectionEditor: CollectionEditorMode?
+    @State private var collectionToDelete: SongCollection?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -19,7 +21,10 @@ struct SidebarView: View {
             filterRow
                 .padding(.horizontal, 14)
                 .padding(.top, 10)
-                .padding(.bottom, 10)
+                .padding(.bottom, 8)
+            collectionsSection
+                .padding(.horizontal, 14)
+                .padding(.bottom, 8)
             Rectangle().fill(Theme.border).frame(height: 1)
             songList
             footer
@@ -27,6 +32,78 @@ struct SidebarView: View {
         .background(Theme.sidebar)
         .overlay(alignment: .trailing) {
             Rectangle().fill(Theme.border).frame(width: 1)
+        }
+        .sheet(item: $collectionEditor) { mode in
+            CollectionEditorSheet(mode: mode)
+                .environmentObject(model)
+        }
+        .alert(T("Eliminar colección"), isPresented: Binding(
+            get: { collectionToDelete != nil },
+            set: { if !$0 { collectionToDelete = nil } }
+        )) {
+            Button(T("Eliminar"), role: .destructive) {
+                if let collection = collectionToDelete {
+                    model.deleteCollection(collection.id)
+                }
+                collectionToDelete = nil
+            }
+            Button(T("Cancelar"), role: .cancel) { collectionToDelete = nil }
+        } message: {
+            if let collection = collectionToDelete {
+                Text(TF("¿Eliminar «%@»? Las canciones seguirán en tu biblioteca.", collection.name))
+            }
+        }
+    }
+
+    // MARK: Collections (folders & playlists)
+
+    private var collectionsSection: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 6) {
+                SectionLabel(text: T("Carpetas y listas"))
+                Spacer(minLength: 2)
+                Button {
+                    collectionEditor = .create(.folder)
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Theme.amber)
+                        .frame(width: 22, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.05)))
+                }
+                .buttonStyle(.plain)
+                .help(T("Nueva carpeta"))
+                Button {
+                    collectionEditor = .create(.playlist)
+                } label: {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(Theme.cyan)
+                        .frame(width: 22, height: 22)
+                        .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color.white.opacity(0.05)))
+                }
+                .buttonStyle(.plain)
+                .help(T("Nueva lista de reproducción"))
+            }
+            if model.collections.isEmpty {
+                Text(T("Crea carpetas o listas para organizar tus canciones."))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textFaint)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(model.collections) { collection in
+                            CollectionSidebarRow(collection: collection,
+                                                 selected: model.selectedCollectionID == collection.id,
+                                                 onRename: { collectionEditor = .rename(collection) },
+                                                 onDelete: { collectionToDelete = collection })
+                        }
+                    }
+                    .padding(.vertical, 1)
+                }
+                .frame(maxHeight: min(CGFloat(model.collections.count) * 28 + 4, 132))
+            }
         }
     }
 
@@ -163,8 +240,9 @@ struct SidebarView: View {
     }
 
     private func filterChip(_ f: LibraryFilter, title: String, count: Int) -> some View {
-        let selected = model.filter == f
+        let selected = model.filter == f && model.selectedCollectionID == nil
         return Button {
+            model.selectedCollectionID = nil
             model.filter = f
         } label: {
             Text("\(T(title)) \(count)")
@@ -190,9 +268,15 @@ struct SidebarView: View {
                               title: T("Tu biblioteca está vacía"),
                               subtitle: T("Añade archivos de audio o pega un enlace para empezar."))
                 } else if model.filteredSongs.isEmpty {
-                    emptyHint(icon: "magnifyingglass",
-                              title: T("Sin resultados"),
-                              subtitle: model.filter == .favorites ? T("Marca canciones con ★ para verlas aquí.") : T("Prueba con otro título o artista."))
+                    if let collection = model.selectedCollection {
+                        emptyHint(icon: collection.kind.icon,
+                                  title: T("Colección vacía"),
+                                  subtitle: T("Usa el menú contextual de una canción → «Añadir a carpeta o lista» para añadirla aquí."))
+                    } else {
+                        emptyHint(icon: "magnifyingglass",
+                                  title: T("Sin resultados"),
+                                  subtitle: model.filter == .favorites ? T("Marca canciones con ★ para verlas aquí.") : T("Prueba con otro título o artista."))
+                    }
                 } else {
                     ForEach(model.filteredSongs) { song in
                         SongRow(song: song, isSelected: song.id == model.selectedSongID)
@@ -344,6 +428,20 @@ struct SongRow: View {
         Button {
             model.toggleFavorite(song.id)
         } label: { Label(song.isFavorite ? T("Quitar de favoritas") : T("Marcar como favorita"), systemImage: song.isFavorite ? "star.slash" : "star") }
+        Menu {
+            if model.collections.isEmpty {
+                Text(T("Crea una carpeta o lista primero"))
+            }
+            ForEach(model.collections) { collection in
+                Button {
+                    model.toggleSong(song.id, in: collection.id)
+                } label: {
+                    Label(collection.name, systemImage: collection.contains(song.id) ? "checkmark" : collection.kind.icon)
+                }
+            }
+        } label: {
+            Label(T("Añadir a carpeta o lista"), systemImage: "folder.badge.plus")
+        }
         Button {
             model.reanalyze(song.id)
         } label: { Label(T("Re-analizar"), systemImage: "arrow.triangle.2.circlepath") }

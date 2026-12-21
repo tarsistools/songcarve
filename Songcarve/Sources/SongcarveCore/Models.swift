@@ -233,12 +233,17 @@ public struct Song: Identifiable, Codable, Hashable, Sendable {
     public var analysis: Analysis?
     /// AI-separated stems (vocals, drums, bass, other), when the user has run stem separation on this song.
     public var stems: StemSet?
+    /// Synchronized (LRC) or plain lyrics for the song, when available.
+    public var lyrics: Lyrics?
+    /// Per-song visual sync compensation in milliseconds (nil → use the global default).
+    public var syncOffsetMs: Double?
 
     public init(id: UUID = UUID(), title: String, artist: String, duration: Double = 0,
                 fileName: String, artworkFileName: String? = nil, sourceURL: String? = nil,
                 originalFilename: String? = nil, dateAdded: Date = Date(), isFavorite: Bool = false,
                 transpose: Int = 0, capo: Int = 0, simplify: Bool = false,
-                overrides: [Int: String] = [:], analysis: Analysis? = nil, stems: StemSet? = nil) {
+                overrides: [Int: String] = [:], analysis: Analysis? = nil, stems: StemSet? = nil,
+                lyrics: Lyrics? = nil, syncOffsetMs: Double? = nil) {
         self.id = id
         self.title = title
         self.artist = artist
@@ -255,6 +260,8 @@ public struct Song: Identifiable, Codable, Hashable, Sendable {
         self.overrides = overrides
         self.analysis = analysis
         self.stems = stems
+        self.lyrics = lyrics
+        self.syncOffsetMs = syncOffsetMs
     }
 
     // MARK: Beat helpers

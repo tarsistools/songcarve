@@ -83,6 +83,43 @@ enum SnapshotSupport {
         }
     }
 
+    /// Development helper: verifies output-device hot-swap keeps playback state and position.
+    static func runAudioSwitchTestIfRequested(model: AppModel) {
+        guard ProcessInfo.processInfo.environment["SONGCARVE_TEST_AUDIO_SWITCH"] != nil else { return }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            let player = model.player
+            let devices = player.outputDevices
+            let beforeDevice = player.outputDeviceName
+            if let song = model.selectedSong {
+                model.selectSong(song.id)
+            }
+            model.togglePlay()
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            let wasPlaying = player.isPlaying
+            let beforeTime = player.playheadTime()
+            let target = devices.first(where: { $0.id != player.outputDeviceID })
+            let ok: Bool
+            if let target {
+                ok = player.selectOutputDevice(target)
+            } else {
+                ok = false
+            }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            let afterTime = player.playheadTime()
+            let afterPlaying = player.isPlaying
+            let afterDevice = player.outputDeviceName
+            let line = "wasPlaying=\(wasPlaying) beforeTime=\(String(format: "%.3f", beforeTime)) switched=\(ok) afterPlaying=\(afterPlaying) afterTime=\(String(format: "%.3f", afterTime)) beforeDevice=\(beforeDevice) afterDevice=\(afterDevice) latencyMs=\(String(format: "%.1f", player.outputLatencySeconds * 1000)) devices=\(devices.count)"
+            if let out = ProcessInfo.processInfo.environment["SONGCARVE_TEST_OUT"] {
+                try? line.write(to: URL(fileURLWithPath: out), atomically: true, encoding: .utf8)
+            } else {
+                FileHandle.standardError.write((line + "\n").data(using: .utf8) ?? Data())
+            }
+            if player.isPlaying { model.togglePlay() }
+            NSApp.terminate(nil)
+        }
+    }
+
     // MARK: - Real window snapshots (captures the live NSWindow contents from inside the app)
 
     static func runWindowSnapshotsIfRequested(model: AppModel) {

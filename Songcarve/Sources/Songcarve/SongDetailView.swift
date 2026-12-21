@@ -11,6 +11,7 @@ struct SongDetailView: View {
             if let analysis = song.analysis {
                 toolbar(analysis: analysis)
                 content
+                LyricsPanel(song: song)
                 TransportBar(song: song)
             } else {
                 AnalyzingView(song: song, job: model.jobs[song.id])

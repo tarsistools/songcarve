@@ -486,6 +486,9 @@ struct SettingsView: View {
                 }
             }
             card {
+                GlobalSyncOffsetCard()
+            }
+            card {
                 VStack(alignment: .leading, spacing: 6) {
                     SectionLabel(text: T("Atajos de teclado"))
                     Text(T("Espacio: reproducir o pausar · ←/→: compás anterior/siguiente · ↑/↓: subir o bajar un semitono · L: repetir el compás actual"))

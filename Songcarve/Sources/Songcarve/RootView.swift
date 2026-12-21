@@ -91,6 +91,7 @@ struct RootView: View {
             SnapshotSupport.runIfRequested(model: model)
             SnapshotSupport.runWindowSnapshotsIfRequested(model: model)
             SnapshotSupport.runLinkImportTestIfRequested(model: model)
+            SnapshotSupport.runAudioSwitchTestIfRequested(model: model)
         }
         .preferredColorScheme(.dark)
     }

@@ -74,6 +74,7 @@ struct SearchSongsView: View {
     @EnvironmentObject var model: AppModel
     @EnvironmentObject var search: SongSearchModel
     @FocusState private var focused: Bool
+    @State private var showChordify = false
 
     private let suggestions = ["Let It Be", "Knockin' on Heaven's Door", "Someone Like You", "Hotel California",
                                "Wonderwall", "Bohemian Rhapsody", "Imagine", "La Bamba", "Cielito Lindo",
@@ -101,6 +102,11 @@ struct SearchSongsView: View {
         }
         .onChange(of: search.focusRequest) { _, _ in
             focused = true
+        }
+        .sheet(isPresented: $showChordify) {
+            ChordifyImportView()
+                .environmentObject(model)
+                .environmentObject(model.chordify)
         }
     }
 
@@ -186,6 +192,18 @@ struct SearchSongsView: View {
                     sourceChip(src)
                 }
                 Spacer(minLength: 4)
+                Button {
+                    showChordify = true
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "music.note.list")
+                            .font(.system(size: 10.5, weight: .bold))
+                        Text(T("Chordify"))
+                            .font(.system(size: 11.5, weight: .bold, design: .rounded))
+                    }
+                }
+                .buttonStyle(SecondaryButtonStyle(height: 26, corner: 8))
+                .help(T("Importar canciones desde tu perfil de Chordify (experimental, con aviso de términos y fallback manual)"))
                 if !model.ytDlpAvailable {
                     Label(T("yt-dlp no instalado"), systemImage: "exclamationmark.triangle.fill")
                         .font(.system(size: 10.5, weight: .semibold))

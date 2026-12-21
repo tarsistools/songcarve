@@ -15,6 +15,7 @@ func printUsage() {
       songcarve-cli analyze <archivo> [--json] [--quiet]
       songcarve-cli shapes
       songcarve-cli search <consulta> [--both | --sc]
+      songcarve-cli lyrics <título> <artista> [duración]
       songcarve-cli suno-check <cookie __client>
       songcarve-cli export-pdf  <carpetaBiblioteca> <salida.pdf> [título] [--transpose N] [--capo N] [--simplify]
       songcarve-cli export-midi <carpetaBiblioteca> <salida.mid> [título] [--transpose N] [--capo N] [--simplify]
@@ -225,6 +226,34 @@ case "suno-check":
             }
         } catch {
             print("Error: \(error.localizedDescription)")
+        }
+        sem.signal()
+    }
+    sem.wait()
+
+case "lyrics":
+    guard args.count >= 3 else { printUsage(); exit(1) }
+    let duration = args.count >= 4 ? (Double(args[3]) ?? 0) : 0
+    let sem = DispatchSemaphore(value: 0)
+    Task {
+        do {
+            if let lyrics = try await LyricsClient.fetch(title: args[1], artist: args[2], duration: duration) {
+                print("synced=\(lyrics.isSynced) source=\(lyrics.source ?? "-") lines=\(lyrics.lines.count) instrumental=\(lyrics.instrumental)")
+                for line in lyrics.lines.prefix(12) {
+                    if let t = line.time {
+                        print(String(format: "  [%7.2f] %@", t, line.text))
+                    } else {
+                        print("  \(line.text)")
+                    }
+                }
+                if let idx = lyrics.lineIndex(at: duration > 60 ? duration / 2 : 10) {
+                    print("mid index=\(idx) text=\(lyrics.lines[idx].text)")
+                }
+            } else {
+                print("No lyrics found")
+            }
+        } catch {
+            print("Error: \((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)")
         }
         sem.signal()
     }

@@ -7,7 +7,7 @@
 ```
 /Volumes/Toshiba/OC APP Songcarve/
 ├── Songcarve.app          ← app lista para abrir (doble clic). Autónoma: incluye el modelo de IA
-├── Songcarve-2.2.0.dmg    ← imagen de distribución (Songcarve.app universal + acceso a Aplicaciones + Legal/)
+├── Songcarve-2.3.0.dmg    ← imagen de distribución (Songcarve.app universal + acceso a Aplicaciones + Legal/)
 ├── README.md
 └── Songcarve/             ← código fuente (paquete SwiftPM; targets: SongcarveCore, Songcarve, songcarve-cli)
     ├── Resources/          Info.plist, AppIcon.icns, icono PNG, Spleeter4Model.mlmodelc (76 MB), Translations/*.json, Legal/*.md
@@ -17,6 +17,18 @@
     ├── Vendor/             material interno de Tarsis Tools (checklist de publicación; las licencias se gestionan con Polar) — NO se incluye en la app
     └── scripts/            icono, empaquetado, audio sintético de pruebas
 ```
+
+## Novedades de la versión 2.3
+
+### Sincronía, letras y organización
+
+- **Cursor musical continuo en la rejilla:** un cursor a ~60 fps recorre las celdas a tempo exacto interpolando los tiempos reales de cada pulso y leyendo el reloj de audio. La celda activa se ilumina al instante, el tiempo 1 añade un pulso visual y el scroll es progresivo píxel a píxel con `CVDisplayLink` (mantiene la fila activa en el primer tercio, cede ante el scroll manual y vuelve con un deslizamiento suave).
+- **Compensación manual de latencia («Sincronía»):** desfase visual por canción desde el transporte y desfase global por defecto en Ajustes → General, ambos persistentes. El modelo suma la latencia de `AVAudioUnitTimePitch`, la presentación del motor y la latencia de hardware CoreAudio (latencia + safety offset + buffer).
+- **Salida de audio seleccionable:** menú de dispositivos CoreAudio en el transporte con enumeración, selección persistente, cambio en caliente sin perder tiempo, bucle, velocidad ni mezcla de pistas, y recuperación automática si el dispositivo se desconecta o cambia la salida del sistema.
+- **Carpetas y listas de reproducción:** organización local en `collections.json` (compatible con bibliotecas antiguas), con crear, renombrar, eliminar y asignar o quitar canciones desde el menú contextual de cada canción.
+- **Letras sincronizadas (LRCLIB):** panel inferior con la letra de la canción, línea activa resaltada con la misma hora de audio, scroll suave y salto a una línea con un clic. Búsqueda automática en la base abierta LRCLIB o manual, edición/pegado de letras (LRC o texto) y ajuste de desfase; también se importan las letras disponibles desde Suno.
+- **Importación desde Chordify (experimental):** pantalla con aviso de términos, cliente desacoplado `ChordifyImporting` y errores explícitos (2FA, CAPTCHA, límites, bloqueo, sesión caducada). Al no existir una API pública oficial y estable, el cliente por defecto no inventa endpoints ni envía credenciales y ofrece la importación manual por enlace.
+- **Versión 2.3.0** en `AppConfig`, `Info.plist` (build 5) y DMG `Songcarve-2.3.0.dmg`.
 
 ## Novedades de la versión 2.2
 
@@ -87,6 +99,11 @@
 
 - La posición del cursor ya no se calcula con un reloj independiente ni se actualiza a saltos de 1/30 s: se deriva de la **posición real de render del nodo de audio** (`lastRenderTime` / `playerTime(forNodeTime:)`, convertida a tiempo de canción con la velocidad actual) y se le resta la **latencia del procesador de tono (`AVAudioUnitTimePitch`, ~93 ms) y de la salida de audio**. El cursor marca lo que se está oyendo en ese instante, también con velocidad ≠ 1,00×, pausa, bucle y búsqueda.
 - El cursor de la onda se dibuja con un `TimelineView` a la frecuencia del monitor (~60 fps) que lee directamente el reloj de audio (sin invalidar el resto de la interfaz en cada fotograma); el resto de la UI (rejilla, diagramas, reloj) se actualiza a 30 Hz pero con la misma hora de audio.
+- La rejilla dibuja un cursor musical continuo a ~60 fps que recorre las celdas a tempo exacto (interpolando entre los tiempos reales de cada pulso y leyendo el reloj de audio), sin saltos entre tiempos; la celda del acorde activo se ilumina al instante y el tiempo 1 de cada compás añade un pulso visual sincronizado con el audio real. El scroll es progresivo píxel a píxel con `CVDisplayLink` y reloj de audio (sin saltos por compás ni por fila y sin re-renders masivos de la cuadrícula): mantiene la fila activa en el primer tercio, cede ante el scroll manual y vuelve con un deslizamiento suave.
+- **Latencia y compensación manual:** el modelo suma la latencia de `AVAudioUnitTimePitch`, la presentación del motor y la latencia de hardware del dispositivo (latencia + safety offset + buffer de CoreAudio). Las vistas sincronizadas usan el tiempo de presentación del frame (`TimelineView`/`CVDisplayLink`). El control «Sincronía» del transporte permite ajustar en vivo un desfase en ms (fader, campo numérico y reset a 0) por canción; Ajustes → General tiene un desfase global por defecto. Ambos se persisten (`library.json` y `UserDefaults`).
+- **Salida de audio:** menú de dispositivo en el transporte con enumeración CoreAudio, selección persistente, cambio en caliente sin perder tiempo/loop/velocidad/mezcla de pistas y recuperación automática si el dispositivo se desconecta o cambia la salida del sistema.
+- **Organización:** carpetas y listas de reproducción locales en `collections.json` (compatible con bibliotecas antiguas), con crear/renombrar/eliminar y asignar o quitar canciones desde el menú contextual de cada canción.
+- El panel de letra sincronizada usa la misma hora de audio: resalta la línea activa, hace scroll suave y permite saltar a una línea con un clic. Las letras se obtienen de LRCLIB (LRC) y se guardan en `library.json`; se pueden editar a mano y ajustar su desfase.
 - En el conteo previo, la reproducción arranca con antelación igual a la latencia del procesador de tono para que el primer acorde suene exactamente en la línea del compás; al reiniciar un bucle se reinicia el reloj del nodo para que la nueva vuelta también quede clavada.
 - Verificado en ejecución real (release) con el reloj de audio activo: la posición avanza a la par que el tiempo de pared durante la reproducción y el cursor se dibuja en el punto esperado dentro del bucle.
 
@@ -116,8 +133,10 @@
 ## Dónde se guarda todo
 
 - Biblioteca: `~/Library/Application Support/Songcarve/` (o la carpeta elegida en Ajustes → Biblioteca)
-  - `library.json` (canciones, análisis, correcciones, ajustes y pistas)
+  - `library.json` (canciones, análisis, correcciones, ajustes, pistas, letras y desfase por canción)
+  - `collections.json` (carpetas y listas de reproducción; ausente en bibliotecas antiguas)
   - `Songs/` (audio) · `Artwork/` (portadas) · `Stems/<id>/` (pistas IA: vocals/drums/bass/other.m4a)
+- Salida de audio elegida y desfase global: preferencias del usuario (`songcarve.outputDeviceUID`, `songcarve.syncOffsetMs`).
 - Licencia y ajustes: preferencias del usuario (`com.taristools.songcarve`). Token de Suno: **Llavero de macOS**.
 - Nada se sube a servidores de Tarsis Tools. La app usa la red para validar la licencia con Polar, comprobar e instalar actualizaciones con Sparkle (GitHub), y si tú añades un enlace, buscas canciones o conectas Suno.
 - Variable de entorno para pruebas: `SONGCARVE_LIBRARY_DIR`.
@@ -165,7 +184,7 @@ $CLI export-midi <carpetaBiblioteca> acordes.mid
 SONGCARVE_TRANSLATIONS_DIR="$PWD/Resources/Translations" $CLI i18n-check
 ```
 
-**DMG**: el `Songcarve-2.2.0.dmg` se genera con `hdiutil create -volname "Songcarve 2.2.0" -srcfolder <carpeta con Songcarve.app, Legal/ y un symlink a /Applications> -ov -format UDZO Songcarve-2.2.0.dmg`.
+**DMG**: el `Songcarve-2.3.0.dmg` se genera con `hdiutil create -volname "Songcarve 2.3.0" -srcfolder <carpeta con Songcarve.app, Legal/ y un symlink a /Applications> -ov -format UDZO Songcarve-2.3.0.dmg`.
 
 ## Estado verificado en este Mac
 
@@ -176,6 +195,7 @@ SONGCARVE_TRANSLATIONS_DIR="$PWD/Resources/Translations" $CLI i18n-check
 - Migración de biblioteca comprobada con la biblioteca real del usuario: `~/Library/Application Support/Chordliner` («Like a Stone» con sus pistas IA separadas + «Watcha Doing») se copió a `~/Library/Application Support/Songcarve` con contenido idéntico; la original `Acordate` sigue intacta y la carpeta `Chordliner` queda como copia de seguridad. Si no existiera la intermedia, la migración toma directamente `Acordate`.
 - Licencia y vista previa: comprobado en ejecución real que el consumo de vista previa se acumula y se guarda en `UserDefaults` (`songcarve.previewSecondsUsed`), que al llegar a 60 s se bloquea la reproducción y que reiniciar la app mantiene el bloqueo. Activación, validación y desactivación implementadas contra `api.polar.sh` (la prueba con clave real requiere completar el alta de Polar).
 - DMG `Songcarve-2.2.0.dmg` montado y verificado; DMG `Songcarve-2.0.0.dmg` eliminado.
+- Versión 2.3.0 empaquetada en `Songcarve-2.3.0.dmg` (universal, firma ad hoc, Sparkle EdDSA) y publicada en GitHub Releases y Polar File Downloads.
 
 ## CLI útil
 
@@ -189,10 +209,11 @@ SONGCARVE_TRANSLATIONS_DIR="$PWD/Resources/Translations" $CLI i18n-check
 
 - **Stems IA**: Spleeter 4-stem en CPU; ~0,5× tiempo real en este iMac. No es tan limpio como Moises/Demucs v4 (algún sangrado). No se puede separar «piano» como pista propia en el modelo de 4 pistas (va en «Otros»; existe un modelo Spleeter de 5 pistas, no incluido).
 - **Suno**: conexión no oficial con la sesión de tu cuenta (Clerk → JWT → studio-api). No probada con una cuenta real en este entorno; si Suno cambia su plataforma o protege la descarga, la app lo explica y siempre puedes descargar desde Suno y arrastrar el archivo. Usa `guardar en Llavero`, `Desconectar` limpia cookies y token.
+- **Chordify**: no hay una API pública oficial y estable documentada en este entorno. La app incluye la interfaz desacoplada `ChordifyImporting`, la pantalla de acceso con aviso de términos, selección múltiple/descarga y errores explícitos (2FA, CAPTCHA, límites, bloqueo, sesión caducada), pero el cliente por defecto no inventa endpoints ni envía credenciales: informa de que no hay adaptador oficial y ofrece la importación manual por enlace. Las contraseñas se mantienen solo en memoria y nunca se registran.
 - **Buscador y enlaces**: requieren `yt-dlp` instalado (en este Mac está en `/usr/local/bin/yt-dlp`). Formatos WebM/Opus necesitan `ffmpeg` (no instalado aquí).
 - **PDF/MIDI**: exportación local; el MIDI usa los acordes mostrados (con transporte/cejilla/simplificar aplicados).
 - **Legal**: documentos completos pero **no constituyen asesoramiento jurídico**; haz que un abogado los revise en tu jurisdicción antes de vender. La distribución fuera de este Mac con Gatekeeper requiere firmar con **Developer ID** y notarizar (Apple Developer Program); esta build es ad-hoc para uso local.
-- **Letras y metrónomo continuo**: no incluidos (sí el conteo de un compás y todos los stems).
+- **Letras y metrónomo continuo**: las letras sincronizadas (LRC) se buscan automáticamente en la base abierta LRCLIB cuando una canción no tiene letra guardada y se muestran en el panel inferior, resaltando la línea activa y con scroll suave; también se pueden pegar/editar manualmente (LRC o texto) y ajustar el desfase. El metrónomo continuo no está incluido (sí el conteo de un compás y todos los stems).
 
 ## Créditos
 

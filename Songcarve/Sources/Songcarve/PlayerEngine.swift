@@ -1,5 +1,7 @@
 import Foundation
 import AVFoundation
+import AudioToolbox
+import CoreAudio
 import Combine
 import QuartzCore
 import SongcarveCore
@@ -20,6 +22,14 @@ final class PlayerEngine: ObservableObject {
     @Published private(set) var rate: Double = 1.0
     @Published private(set) var loopRange: ClosedRange<Double>?
     @Published private(set) var isStemMode = false
+    @Published private(set) var outputDevices: [AudioOutputDevice] = []
+    @Published private(set) var outputDeviceID: AudioDeviceID = 0
+    @Published private(set) var outputDeviceName: String = ""
+    @Published private(set) var outputLatencySeconds: Double = 0
+    @Published private(set) var followsSystemDefault: Bool = true
+
+    /// Manual visual-sync offset in seconds. Positive values advance the visual clock (cursor) relative to audio.
+    var manualOffsetSeconds: Double = 0
 
     // Stem mixer state (only meaningful in stem mode).
     @Published var stemMuted: Set<Stem> = []
@@ -36,6 +46,8 @@ final class PlayerEngine: ObservableObject {
     var canStartPlayback: (() -> Bool)?
     /// Called on the main actor when playback is blocked by the guard (for example, the preview has run out).
     var onPlaybackBlocked: (() -> Void)?
+    /// Called on the main actor when the output route changes in hot (disconnect / system default change).
+    var onOutputDeviceChanged: ((String) -> Void)?
 
     static let defaultVolumes: [Stem: Double] = [.vocals: 1, .drums: 1, .bass: 1, .other: 1]
     private let stemOrder: [Stem] = [.vocals, .drums, .bass, .other]
@@ -48,7 +60,12 @@ final class PlayerEngine: ObservableObject {
     private let timePitch = AVAudioUnitTimePitch()
     private var files: [AVAudioFile] = []
     private var loadedURL: URL?
+    private var loadedFileURL: URL?
+    private var loadedStemURLs: [Stem: URL]?
     private var timer: Timer?
+    private var deviceListenerBlock: AudioObjectPropertyListenerBlock?
+    private var defaultDeviceListenerBlock: AudioObjectPropertyListenerBlock?
+    private var isSwitchingOutput = false
 
     // Transport clock. The authoritative clock is derived from the audio render thread (player sample time,
     // corrected for the latency of the time-pitch unit and the output device) so the playhead stays locked
@@ -83,6 +100,292 @@ final class PlayerEngine: ObservableObject {
         normalClick = makeClick(frequency: 1000, format: format)
         accentClick = makeClick(frequency: 1560, format: format)
         engine.mainMixerNode.outputVolume = Float(volume)
+        configureInitialOutputDevice()
+        startAudioDeviceObservation()
+    }
+
+    // MARK: Output device management
+
+    private static let outputDeviceDefaultsKey = "songcarve.outputDeviceUID"
+
+    private func configureInitialOutputDevice() {
+        let devices = AudioOutputDevices.allOutputDevices()
+        outputDevices = devices
+        let defaultID = AudioOutputDevices.defaultOutputDeviceID()
+        var targetID = defaultID
+        var follow = true
+        if let savedUID = UserDefaults.standard.string(forKey: Self.outputDeviceDefaultsKey),
+           let saved = devices.first(where: { $0.uid == savedUID }) {
+            targetID = saved.id
+            follow = false
+        }
+        let target = devices.first(where: { $0.id == targetID })
+            ?? devices.first(where: { $0.id == defaultID })
+            ?? devices.first
+        guard let target else {
+            outputLatencySeconds = deviceOutputLatencySeconds()
+            return
+        }
+        let status = applyOutputDeviceToOutputUnit(target.id)
+        if status == noErr {
+            outputDeviceID = target.id
+            outputDeviceName = target.name
+            followsSystemDefault = follow
+        } else if target.id != defaultID, let fallback = devices.first(where: { $0.id == defaultID }) ?? devices.first,
+                  applyOutputDeviceToOutputUnit(fallback.id) == noErr {
+            outputDeviceID = fallback.id
+            outputDeviceName = fallback.name
+            followsSystemDefault = true
+            UserDefaults.standard.removeObject(forKey: Self.outputDeviceDefaultsKey)
+        }
+        outputLatencySeconds = deviceOutputLatencySeconds()
+    }
+
+    private func applyOutputDeviceToOutputUnit(_ id: AudioDeviceID) -> OSStatus {
+        guard id != 0, let unit = engine.outputNode.audioUnit else { return -50 }
+        var deviceID = id
+        return AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
+                                    &deviceID, UInt32(MemoryLayout<AudioDeviceID>.size))
+    }
+
+    private func startAudioDeviceObservation() {
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        var devicesAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let devicesBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in self?.handleAudioDevicesChanged() }
+        }
+        if AudioObjectAddPropertyListenerBlock(system, &devicesAddress, DispatchQueue.main, devicesBlock) == noErr {
+            deviceListenerBlock = devicesBlock
+        }
+        var defaultAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        let defaultBlock: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            Task { @MainActor in self?.handleAudioDevicesChanged() }
+        }
+        if AudioObjectAddPropertyListenerBlock(system, &defaultAddress, DispatchQueue.main, defaultBlock) == noErr {
+            defaultDeviceListenerBlock = defaultBlock
+        }
+    }
+
+    private func handleAudioDevicesChanged() {
+        guard !isSwitchingOutput else { return }
+        let devices = AudioOutputDevices.allOutputDevices()
+        outputDevices = devices
+        let defaultID = AudioOutputDevices.defaultOutputDeviceID()
+        if followsSystemDefault {
+            if defaultID != 0, defaultID != outputDeviceID {
+                let previous = outputDeviceName
+                if switchOutputDevice(to: defaultID) {
+                    let message = TF("Salida de audio cambiada a «%@» (antes «%@»).", outputDeviceName, previous)
+                    onOutputDeviceChanged?(message)
+                }
+            }
+        } else if !devices.contains(where: { $0.id == outputDeviceID }) {
+            let previous = outputDeviceName
+            let fallback = defaultID != 0 ? defaultID : (devices.first?.id ?? 0)
+            if fallback != 0, switchOutputDevice(to: fallback) {
+                followsSystemDefault = true
+                UserDefaults.standard.removeObject(forKey: Self.outputDeviceDefaultsKey)
+                let message = TF("«%@» se desconectó. Salida cambiada a «%@».", previous, outputDeviceName)
+                onOutputDeviceChanged?(message)
+            } else {
+                onOutputDeviceChanged?(T("El dispositivo de salida se desconectó y no hay otro disponible."))
+            }
+        }
+        outputLatencySeconds = deviceOutputLatencySeconds()
+    }
+
+    /// Refreshes the output device list (safe to call from the UI). Publishes only when something changed.
+    func refreshOutputDevices() {
+        let devices = AudioOutputDevices.allOutputDevices()
+        if devices != outputDevices { outputDevices = devices }
+        if let current = devices.first(where: { $0.id == outputDeviceID }), current.name != outputDeviceName {
+            outputDeviceName = current.name
+        }
+        let latency = deviceOutputLatencySeconds()
+        if abs(latency - outputLatencySeconds) > 0.0005 { outputLatencySeconds = latency }
+    }
+
+    /// Selects a concrete output device, preserving playback state, position, loop, speed and stem mix.
+    @discardableResult
+    func selectOutputDevice(_ device: AudioOutputDevice) -> Bool {
+        guard device.id != 0 else { return false }
+        let ok = switchOutputDevice(to: device.id)
+        if ok {
+            followsSystemDefault = false
+            UserDefaults.standard.set(device.uid, forKey: Self.outputDeviceDefaultsKey)
+        }
+        return ok
+    }
+
+    /// Returns to following the macOS system default output device.
+    @discardableResult
+    func useSystemDefaultOutputDevice() -> Bool {
+        let defaultID = AudioOutputDevices.defaultOutputDeviceID()
+        guard defaultID != 0 else { return false }
+        let ok = switchOutputDevice(to: defaultID)
+        if ok {
+            followsSystemDefault = true
+            UserDefaults.standard.removeObject(forKey: Self.outputDeviceDefaultsKey)
+        }
+        return ok
+    }
+
+    @discardableResult
+    private func switchOutputDevice(to id: AudioDeviceID) -> Bool {
+        guard id != 0 else { return false }
+        guard !isSwitchingOutput else { return false }
+        if id == outputDeviceID && engine.isRunning {
+            outputLatencySeconds = deviceOutputLatencySeconds()
+            return true
+        }
+        isSwitchingOutput = true
+        defer { isSwitchingOutput = false }
+
+        let savedTime = isPlaying ? liveTime() : currentTime
+        let wasPlaying = isPlaying
+        let savedRate = rate
+        let savedLoop = loopRange
+        let savedCanResume = canResume
+        let savedFileURL = loadedFileURL
+        let savedStemURLs = loadedStemURLs
+        let savedMuted = stemMuted
+        let savedSolo = stemSolo
+        let savedVolumes = stemVolumes
+        let savedIsStemMode = isStemMode
+        let savedDuration = duration
+        let oldID = outputDeviceID
+
+        stopTimer()
+        generation += 1
+        for player in players { player.stop() }
+        clickPlayer.stop()
+        engine.stop()
+        isPlaying = false
+        isCountingIn = false
+        countInRemaining = 0
+
+        let status = applyOutputDeviceToOutputUnit(id)
+        if status != noErr {
+            if oldID != 0 { _ = applyOutputDeviceToOutputUnit(oldID) }
+            restoreAfterFailedDeviceSwitch(time: savedTime, loop: savedLoop, rate: savedRate,
+                                           wasPlaying: wasPlaying, canResume: savedCanResume,
+                                           muted: savedMuted, solo: savedSolo, volumes: savedVolumes,
+                                           isStemMode: savedIsStemMode, duration: savedDuration,
+                                           fileURL: savedFileURL, stemURLs: savedStemURLs)
+            onError?(TF("No se pudo seleccionar el dispositivo de salida (código %d).", status))
+            return false
+        }
+
+        outputDeviceID = id
+        outputDeviceName = AudioOutputDevices.deviceName(for: id) ?? outputDeviceName
+        outputLatencySeconds = deviceOutputLatencySeconds()
+        timePitch.rate = Float(savedRate)
+        stemMuted = savedMuted
+        stemSolo = savedSolo
+        stemVolumes = savedVolumes
+        duration = savedDuration
+        loopRange = savedLoop
+        loadedFileURL = savedFileURL
+        loadedStemURLs = savedStemURLs
+        isStemMode = savedIsStemMode
+
+        guard !files.isEmpty else {
+            currentTime = min(duration, max(0, savedTime))
+            canResume = savedCanResume
+            anchorSongTime = currentTime
+            return true
+        }
+
+        connectCurrentGraph()
+        engine.prepare()
+        do {
+            try engine.start()
+            isReady = true
+            outputLatencySeconds = deviceOutputLatencySeconds()
+        } catch {
+            isReady = false
+            onError?(L10n.t("No se pudo iniciar la salida de audio: %@", error.localizedDescription))
+            return false
+        }
+        currentTime = min(duration, max(0, savedTime))
+        anchorSongTime = currentTime
+        scheduledEnd = savedLoop?.upperBound ?? duration
+        if wasPlaying {
+            canResume = false
+            beginPlayback(from: currentTime, countIn: false, bpm: 0, beatsPerBar: 4, skipGuard: true)
+        } else {
+            canResume = savedCanResume
+        }
+        return true
+    }
+
+    private func restoreAfterFailedDeviceSwitch(time: Double, loop: ClosedRange<Double>?, rate savedRate: Double,
+                                                wasPlaying: Bool, canResume savedCanResume: Bool,
+                                                muted: Set<Stem>, solo: Set<Stem>, volumes: [Stem: Double],
+                                                isStemMode savedIsStemMode: Bool, duration savedDuration: Double,
+                                                fileURL: URL?, stemURLs: [Stem: URL]?) {
+        timePitch.rate = Float(savedRate)
+        stemMuted = muted
+        stemSolo = solo
+        stemVolumes = volumes
+        isStemMode = savedIsStemMode
+        duration = savedDuration
+        loopRange = loop
+        loadedFileURL = fileURL
+        loadedStemURLs = stemURLs
+        currentTime = min(duration, max(0, time))
+        anchorSongTime = currentTime
+        scheduledEnd = loop?.upperBound ?? duration
+        guard !files.isEmpty else {
+            canResume = savedCanResume
+            return
+        }
+        connectCurrentGraph()
+        engine.prepare()
+        do {
+            try engine.start()
+            isReady = true
+            outputLatencySeconds = deviceOutputLatencySeconds()
+            if wasPlaying {
+                beginPlayback(from: currentTime, countIn: false, bpm: 0, beatsPerBar: 4, skipGuard: true)
+            } else {
+                canResume = savedCanResume
+            }
+        } catch {
+            isReady = false
+        }
+    }
+
+    private func connectCurrentGraph() {
+        disconnectGraph()
+        if isStemMode, files.count == stemOrder.count {
+            let format = files[0].processingFormat
+            for (index, file) in files.enumerated() {
+                engine.connect(players[index], to: stemMixer, format: file.processingFormat)
+            }
+            engine.connect(stemMixer, to: timePitch, format: format)
+            engine.connect(timePitch, to: engine.mainMixerNode, format: format)
+            applyStemGains()
+        } else if let file = files.first {
+            engine.connect(players[0], to: timePitch, format: file.processingFormat)
+            engine.connect(timePitch, to: engine.mainMixerNode, format: file.processingFormat)
+            players[0].volume = 1.0
+        }
+    }
+
+    private func deviceOutputLatencySeconds() -> Double {
+        let pitch = max(0, timePitch.latency)
+        let enginePresentation = max(0, engine.outputNode.presentationLatency)
+        let hardware = AudioOutputDevices.hardwareOutputLatencySeconds(deviceID: outputDeviceID)
+        return min(0.65, pitch + enginePresentation + hardware)
     }
 
     // MARK: Loading
@@ -100,6 +403,8 @@ final class PlayerEngine: ObservableObject {
         }
         files = [newFile]
         loadedURL = url
+        loadedFileURL = url
+        loadedStemURLs = nil
         isStemMode = false
         let fileDuration = Double(newFile.length) / newFile.processingFormat.sampleRate
         self.duration = duration > 0 ? min(duration, fileDuration) : fileDuration
@@ -133,6 +438,8 @@ final class PlayerEngine: ObservableObject {
         }
         files = loaded
         loadedURL = urls[.vocals]
+        loadedFileURL = nil
+        loadedStemURLs = urls
         isStemMode = true
         let format = loaded[0].processingFormat
         let stemDuration = Double(loaded.map { $0.length }.min() ?? loaded[0].length) / format.sampleRate
@@ -158,6 +465,7 @@ final class PlayerEngine: ObservableObject {
         do {
             try engine.start()
             isReady = true
+            outputLatencySeconds = deviceOutputLatencySeconds()
             return true
         } catch {
             isReady = false
@@ -202,6 +510,8 @@ final class PlayerEngine: ObservableObject {
         resetTransportState()
         files = []
         loadedURL = nil
+        loadedFileURL = nil
+        loadedStemURLs = nil
         isReady = false
         isStemMode = false
         isPlaying = false
@@ -386,9 +696,9 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: Core playback
 
-    private func beginPlayback(from start: Double, countIn: Bool, bpm: Double, beatsPerBar: Int) {
+    private func beginPlayback(from start: Double, countIn: Bool, bpm: Double, beatsPerBar: Int, skipGuard: Bool = false) {
         guard !files.isEmpty else { return }
-        if let canStartPlayback, !canStartPlayback() {
+        if !skipGuard, let canStartPlayback, !canStartPlayback() {
             isPlaying = false
             isCountingIn = false
             countInRemaining = 0
@@ -396,7 +706,10 @@ final class PlayerEngine: ObservableObject {
             return
         }
         if !engine.isRunning {
-            do { try engine.start() } catch {
+            do {
+                try engine.start()
+                outputLatencySeconds = deviceOutputLatencySeconds()
+            } catch {
                 onError?(L10n.t("No se pudo iniciar la salida de audio: %@", error.localizedDescription))
                 return
             }
@@ -511,11 +824,10 @@ final class PlayerEngine: ObservableObject {
 
     // MARK: Clock
 
-    /// Total latency between the samples rendered by the player nodes and the sound reaching the speakers.
+    /// Total latency between the samples rendered by the player nodes and the sound reaching the speakers:
+    /// time-pitch DSP latency + engine output presentation latency + hardware device latency/safety/buffer.
     private func outputLatency() -> Double {
-        let pitch = max(0, timePitch.latency)
-        let device = max(0, engine.outputNode.presentationLatency)
-        return min(0.5, pitch + device)
+        deviceOutputLatencySeconds()
     }
 
     /// Song position that is being heard at wall-clock time `now`, derived from the audio render thread.
@@ -548,9 +860,19 @@ final class PlayerEngine: ObservableObject {
 
     /// Song position for the smooth visual playhead. Reads the audio clock directly, so the cursor view can
     /// animate at display refresh rate without publishing a state change to the rest of the UI on every frame.
+    /// Includes the manual visual-sync offset (ms persisted per song / global) and is clamped to the song.
     func playheadTime(at now: Double = CACurrentMediaTime()) -> Double {
-        if isPlaying { return liveTime(at: now) }
-        return currentTime
+        let base = isPlaying ? liveTime(at: now) : currentTime
+        let shifted = base + manualOffsetSeconds
+        if duration > 0 { return min(max(0, shifted), duration) }
+        return max(0, shifted)
+    }
+
+    /// Host time at which the frame described by a SwiftUI `TimelineView` will be presented, accounting for
+    /// display cadence / compositor latency (bounded to a single 50 ms window).
+    nonisolated static func displayHostTime(for timelineDate: Date, now: Double = CACurrentMediaTime()) -> Double {
+        let untilDisplay = timelineDate.timeIntervalSinceReferenceDate - Date().timeIntervalSinceReferenceDate
+        return now + max(0, min(0.05, untilDisplay))
     }
 
     private func startTimer() {

@@ -99,6 +99,7 @@ public final class LibraryStore: @unchecked Sendable {
     public var artworkDirectory: URL { baseURL.appendingPathComponent("Artwork", isDirectory: true) }
     public var stemsDirectory: URL { baseURL.appendingPathComponent("Stems", isDirectory: true) }
     public var libraryFile: URL { baseURL.appendingPathComponent("library.json") }
+    public var collectionsFile: URL { baseURL.appendingPathComponent("collections.json") }
     public var importsDirectory: URL { baseURL.appendingPathComponent("Imports", isDirectory: true) }
 
     public func ensureDirectories() {
@@ -149,6 +150,23 @@ public final class LibraryStore: @unchecked Sendable {
         encoder.outputFormatting = [.withoutEscapingSlashes]
         let data = try encoder.encode(songs)
         try data.write(to: libraryFile, options: .atomic)
+    }
+
+    /// Loads user folders/playlists from `collections.json` (absent in older libraries → empty list).
+    public func loadCollections() -> [SongCollection] {
+        guard let data = try? Data(contentsOf: collectionsFile) else { return [] }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        return (try? decoder.decode([SongCollection].self, from: data)) ?? []
+    }
+
+    public func saveCollections(_ collections: [SongCollection]) throws {
+        ensureDirectories()
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = try encoder.encode(collections)
+        try data.write(to: collectionsFile, options: .atomic)
     }
 
     // MARK: Files

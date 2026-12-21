@@ -117,7 +117,13 @@ struct SongcarveApp: App {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
-        _ = UpdaterController.shared
+        let env = ProcessInfo.processInfo.environment
+        let automation = env["SONGCARVE_DISABLE_UPDATER"] != nil
+            || env["SONGCARVE_SNAPSHOT_DIR"] != nil
+            || env["SONGCARVE_WINDOW_SNAPSHOT_DIR"] != nil
+        if !automation {
+            _ = UpdaterController.shared
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
     }

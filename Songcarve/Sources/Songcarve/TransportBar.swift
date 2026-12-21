@@ -19,11 +19,13 @@ struct TransportBar: View {
                 Spacer(minLength: 4)
                 tempoGroup
             }
-            HStack(spacing: 14) {
+            HStack(spacing: 10) {
                 keyGroup
                 Spacer(minLength: 4)
-                hint
+                SyncOffsetControl(song: song)
+                AudioOutputMenu()
             }
+            .help(hintText)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 13)
@@ -168,19 +170,11 @@ struct TransportBar: View {
         }
     }
 
-    private var hint: some View {
-        Group {
-            if model.editMode {
-                Text(T("Modo edición: haz clic en un tiempo para cambiar su acorde"))
-                    .foregroundStyle(Theme.amber.opacity(0.95))
-            } else {
-                Text(T("Espacio: reproducir · ←/→: compás · L: bucle · clic en un tiempo: ir"))
-                    .foregroundStyle(Theme.textFaint)
-            }
+    private var hintText: String {
+        if model.editMode {
+            return T("Modo edición: haz clic en un tiempo para cambiar su acorde")
         }
-        .font(.system(size: 10.5, weight: .medium))
-        .lineLimit(1)
-        .minimumScaleFactor(0.8)
+        return T("Espacio: reproducir · ←/→: compás · L: bucle · clic en un tiempo: ir")
     }
 }
 
@@ -355,7 +349,7 @@ struct WaveformSeekView: View {
                 // The playhead runs on its own display-synced timeline so it stays smooth at 60 fps
                 // without re-rendering the rest of the interface every frame.
                 TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isAnimating)) { timeline in
-                    let hostTime = displayHostTime(for: timeline)
+                    let hostTime = PlayerEngine.displayHostTime(for: timeline.date)
                     let currentTime = playheadAt(hostTime)
                     let progress = CGFloat(max(0, min(1, currentTime / duration)))
                     ZStack(alignment: .topLeading) {
@@ -388,12 +382,6 @@ struct WaveformSeekView: View {
         }
     }
 
-    /// Estimates the monotonic host time at which the frame being prepared will be displayed.
-    private func displayHostTime(for timeline: TimelineViewDefaultContext) -> Double {
-        let now = CACurrentMediaTime()
-        let untilDisplay = timeline.date.timeIntervalSinceReferenceDate - Date().timeIntervalSinceReferenceDate
-        return now + max(0, min(0.05, untilDisplay))
-    }
 }
 
 /// One layer of the waveform. Passing `gradient: nil` draws the dim unplayed bars; a gradient draws the

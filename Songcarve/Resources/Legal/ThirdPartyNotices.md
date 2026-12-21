@@ -43,6 +43,14 @@ Search and link import use **yt-dlp** if it is installed on your Mac (https://gi
 
 If installed on your system, FFmpeg may be invoked to convert audio formats that macOS cannot decode natively. FFmpeg is a separate open-source project (https://ffmpeg.org) and is not distributed with Songcarve.
 
+## LRCLIB (optional, not bundled)
+
+Synchronized lyrics lookup uses the free community database **LRCLIB** (https://lrclib.net). LRCLIB is an independent open-source project; Songcarve sends only the song title, artist and duration to search for lyrics when a song has no saved lyrics or when you refresh them. Lyrics remain stored locally in your library and can be edited or removed in the app.
+
+## Chordify (optional, not bundled)
+
+The Chordify import screen talks only to a decoupled adapter interface. Songcarve is not affiliated with, endorsed by or sponsored by Chordify; no Chordify credentials, APIs or trademarks are bundled. Use it only in accordance with Chordify's terms.
+
 ## Fonts
 
 Didot, Copperplate and Avenir Next are system fonts included with macOS and are used through Apple's font APIs; they are not redistributed with Songcarve.
